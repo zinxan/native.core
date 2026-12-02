@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Support\Facades\Http;
 use ZXN\NativeWatch\Core\FileConsent;
 use ZXN\NativeWatch\Core\FlushResult;
+use ZXN\NativeWatch\Core\Outbox;
 use ZXN\NativeWatch\Core\Transport\SendResult;
 
 require_once __DIR__.'/Fixtures/client.php';
@@ -52,4 +53,59 @@ it('does not claim acceptance when a network connection fails', function (): voi
 
     expect($result->failed)->toBe(1)->and($result->accepted)->toBe(0)->and($result->remaining)->toBe(1)
         ->and($client->deliveryResult($id))->toBe(SendResult::Failed);
+});
+
+it('locks claimed outbox files so overlapping flushes cannot resend even after a long delay', function (): void {
+    $directory = temporaryOutbox();
+    $outbox = new Outbox($directory);
+    $outbox->push(['type' => 'activities', 'batch_id' => '11111111-1111-4111-8111-111111111111', 'entries' => [['signal' => 'jobs', 'name' => 'Sync']]]);
+
+    $sent = 0;
+    $nestedSent = 0;
+
+    $first = $outbox->flushReport(function () use ($directory, $outbox, &$sent, &$nestedSent): SendResult {
+        $sent++;
+
+        // Simulate a 301-second-old mtime while this worker is still actively holding its flock.
+        foreach (glob($directory.'/*.json.sending') ?: [] as $claim) {
+            touch($claim, time() - 301);
+        }
+
+        $nested = $outbox->flushReport(function () use (&$nestedSent): SendResult {
+            $nestedSent++;
+
+            return SendResult::Sent;
+        });
+
+        expect($nested->accepted)->toBe(0)
+            ->and($nested->remaining)->toBe(1);
+
+        return SendResult::Sent;
+    });
+
+    expect($first->accepted)->toBe(1)
+        ->and($sent)->toBe(1)
+        ->and($nestedSent)->toBe(0)
+        ->and($outbox->count())->toBe(0);
+});
+
+it('counts and immediately reclaims unlocked abandoned outbox claims of any age', function (): void {
+    $directory = temporaryOutbox();
+    $outbox = new Outbox($directory);
+    $abandoned = $directory.'/1700000000.000000-abcd1234.json.sending';
+    file_put_contents($abandoned, json_encode(['type' => 'activities', 'entries' => []], JSON_THROW_ON_ERROR));
+
+    expect($outbox->count())->toBe(1);
+
+    $sent = 0;
+    $result = $outbox->flushReport(function () use (&$sent): SendResult {
+        $sent++;
+
+        return SendResult::Sent;
+    });
+
+    expect($result->accepted)->toBe(1)
+        ->and($result->remaining)->toBe(0)
+        ->and($sent)->toBe(1)
+        ->and(file_exists($abandoned))->toBeFalse();
 });
