@@ -36,6 +36,8 @@ it('sends the activities of a request as one batch after the response', function
     $this->app->terminate();
 
     Http::assertSent(fn (Request $request): bool => $request->url() === 'https://zxguard.test/api/v1/activities'
+        && is_string($request['batch_id'])
+        && preg_match('/\A[0-9a-f-]{36}\z/i', $request['batch_id']) === 1
         && count($request['entries']) === 2
         && $request['entries'][0]['duration_ms'] === 84
         && $request['entries'][0]['attributes'] === ['queue' => 'default']

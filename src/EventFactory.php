@@ -11,7 +11,7 @@ use ZXN\NativeWatch\Core\Contracts\ContextProvider;
 
 final readonly class EventFactory
 {
-    public const string SDK_VERSION = '0.2.1';
+    public const string SDK_VERSION = '0.2.3';
 
     /**
      * The keys that an event built elsewhere may set itself.
@@ -26,6 +26,15 @@ final readonly class EventFactory
         private string $sdkName,
     ) {
         $this->stackFrames = new StackFrames($config->basePath, $config->sourceCodeLines);
+    }
+
+    public static function uuid(): string
+    {
+        $bytes = random_bytes(16);
+        $bytes[6] = chr((ord($bytes[6]) & 0x0F) | 0x40);
+        $bytes[8] = chr((ord($bytes[8]) & 0x3F) | 0x80);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', mb_str_split(bin2hex($bytes), 4));
     }
 
     /**
@@ -121,7 +130,7 @@ final readonly class EventFactory
     private function base(Level $level, Scope $scope): array
     {
         return [
-            'event_id' => $this->uuid(),
+            'event_id' => self::uuid(),
             'timestamp' => new DateTimeImmutable()->format(DateTimeInterface::ATOM),
             'level' => $level->value,
             'platform' => $this->contextProvider->platform(),
@@ -148,14 +157,5 @@ final readonly class EventFactory
         }
 
         return $previous;
-    }
-
-    private function uuid(): string
-    {
-        $bytes = random_bytes(16);
-        $bytes[6] = chr((ord($bytes[6]) & 0x0F) | 0x40);
-        $bytes[8] = chr((ord($bytes[8]) & 0x3F) | 0x80);
-
-        return vsprintf('%s%s-%s-%s-%s-%s%s%s', mb_str_split(bin2hex($bytes), 4));
     }
 }

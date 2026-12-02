@@ -101,6 +101,8 @@ return [
     'browser' => [
         'enabled' => true,
         'path' => '_nativewatch/browser-errors',
+        'same_origin' => null,
+        'middleware' => ['throttle:60,1'],
     ],
 
     /*

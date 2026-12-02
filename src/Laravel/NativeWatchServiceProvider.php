@@ -11,6 +11,7 @@ use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
@@ -93,6 +94,10 @@ abstract class NativeWatchServiceProvider extends ServiceProvider
         if (! $this->app->make(Config::class)->isEnabled()) {
             return;
         }
+
+        $this->app->booted(function (): void {
+            $this->client()->snapshotBeforeSend();
+        });
 
         $this->reportExceptions();
         $this->recordLogs();
@@ -177,10 +182,22 @@ abstract class NativeWatchServiceProvider extends ServiceProvider
     private function resetScopeForEachJob(): void
     {
         Event::listen(JobProcessing::class, function (JobProcessing $event): void {
-            if ($event->connectionName !== 'sync') {
-                $this->client()->scope->clear();
+            if (! $this->isInProcessJob($event)) {
+                $this->client()->resetRequestState();
             }
         });
+    }
+
+    private function isInProcessJob(JobProcessing $event): bool
+    {
+        if ($event->job instanceof SyncJob) {
+            return true;
+        }
+
+        $driver = $this->app->make('config')->get("queue.connections.{$event->connectionName}.driver");
+
+        return in_array($driver, ['sync', 'deferred', 'background'], true)
+            || ($driver === null && in_array($event->connectionName, ['sync', 'deferred', 'background'], true));
     }
 
     /**
@@ -195,9 +212,10 @@ abstract class NativeWatchServiceProvider extends ServiceProvider
         }
 
         $path = (string) $config->get('nativewatch.browser.path', '_nativewatch/browser-errors');
+        $middleware = $config->get('nativewatch.browser.middleware', ['throttle:60,1']);
 
         Route::post($path, BrowserErrorController::class)
-            ->middleware('throttle:60,1')
+            ->middleware(is_array($middleware) ? $middleware : ['throttle:60,1'])
             ->name('nativewatch.browser-errors');
 
         $this->callAfterResolving('blade.compiler', function (BladeCompiler $blade): void {

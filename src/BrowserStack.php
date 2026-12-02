@@ -34,7 +34,21 @@ final readonly class BrowserStack
             return '';
         }
 
-        return $parts['scheme'].'://'.$parts['host'].(isset($parts['port']) ? ':'.$parts['port'] : '');
+        $scheme = mb_strtolower($parts['scheme']);
+        $port = $parts['port'] ?? null;
+        $isDefaultPort = ($scheme === 'http' && $port === 80) || ($scheme === 'https' && $port === 443);
+
+        return $scheme.'://'.$parts['host'].($port !== null && ! $isDefaultPort ? ':'.$port : '');
+    }
+
+    /**
+     * Remove userinfo, query strings and fragments from a URL before storing or reporting it.
+     */
+    public static function stripQueryAndFragment(string $url): string
+    {
+        $stripped = (string) preg_replace('/[?#].*\z/s', '', $url);
+
+        return (string) preg_replace('~\A((?:[a-z][a-z0-9+.-]*:)?//)[^/?#\s]+@~i', '$1', $stripped);
     }
 
     /**
@@ -64,10 +78,11 @@ final readonly class BrowserStack
      */
     private function frame(string $url, int $line, string $function): array
     {
-        $inApp = $this->origin !== '' && str_starts_with($url, $this->origin.'/');
+        $cleanUrl = self::stripQueryAndFragment($url);
+        $inApp = $this->origin !== '' && str_starts_with($cleanUrl, $this->origin.'/');
 
         return [
-            'file' => $inApp ? mb_substr($url, mb_strlen($this->origin)) : $url,
+            'file' => $inApp ? mb_substr($cleanUrl, mb_strlen($this->origin)) : $cleanUrl,
             'line' => $line,
             'function' => $function === '' ? null : mb_substr($function, 0, 255),
             'class' => null,
