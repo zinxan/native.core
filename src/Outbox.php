@@ -6,6 +6,7 @@ namespace ZXN\NativeWatch\Core;
 
 use Closure;
 use JsonException;
+use Throwable;
 use ZXN\NativeWatch\Core\Transport\SendResult;
 
 final class Outbox
@@ -100,26 +101,57 @@ final class Outbox
     /** @param Closure(array<string, mixed>): SendResult $send */
     public function flushReport(Closure $send, int $limit = 10): FlushResult
     {
-        $accepted = $rejected = $unreadable = $failed = $removed = 0;
+        $this->reclaimAbandonedClaims();
 
-        foreach (array_slice($this->files(), 0, $limit) as $file) {
-            $event = $this->read($file);
+        $accepted = $rejected = $unreadable = $failed = $removed = $attempted = 0;
 
-            if ($event === null) {
-                $unreadable++;
-            } else {
-                $result = $send($event);
-
-                if ($result === SendResult::Failed) {
-                    $failed++;
-                    break;
-                }
-
-                $result === SendResult::Sent ? $accepted++ : $rejected++;
+        foreach ($this->files() as $file) {
+            if ($attempted >= $limit) {
+                break;
             }
 
-            if (@unlink($file)) {
-                $removed++;
+            $claimed = $this->claim($file);
+
+            if ($claimed === null) {
+                continue;
+            }
+
+            [$claim, $handle] = $claimed;
+            $attempted++;
+            $shouldStop = false;
+
+            try {
+                $event = $this->read($claim);
+
+                if ($event === null) {
+                    $unreadable++;
+                } else {
+                    try {
+                        $result = $send($event);
+                    } catch (Throwable $exception) {
+                        @rename($claim, $file);
+                        throw $exception;
+                    }
+
+                    if ($result === SendResult::Failed) {
+                        @rename($claim, $file);
+                        $failed++;
+                        $shouldStop = true;
+                    } else {
+                        $result === SendResult::Sent ? $accepted++ : $rejected++;
+                    }
+                }
+
+                if (! $shouldStop && @unlink($claim)) {
+                    $removed++;
+                }
+            } finally {
+                flock($handle, LOCK_UN);
+                fclose($handle);
+            }
+
+            if ($shouldStop) {
+                break;
             }
         }
 
@@ -127,24 +159,85 @@ final class Outbox
     }
 
     /**
-     * Get the number of events that wait to be sent.
+     * Get the number of events that wait to be sent, including in-flight claims.
      */
     public function count(): int
     {
-        return count($this->files());
+        return count($this->files()) + count($this->claims());
     }
 
     public function clear(): bool
     {
         $cleared = true;
 
-        foreach ([...$this->files(), ...(glob($this->path.'/*.tmp') ?: [])] as $file) {
+        foreach ([...$this->files(), ...(glob($this->path.'/*.tmp') ?: []), ...$this->claims()] as $file) {
             if (is_file($file) && ! @unlink($file)) {
                 $cleared = false;
             }
         }
 
         return $cleared;
+    }
+
+    /**
+     * Lock and rename one queued file so concurrent workers cannot send or steal it while active.
+     *
+     * @return array{0: string, 1: resource}|null
+     */
+    private function claim(string $file): ?array
+    {
+        $handle = @fopen($file, 'r+b') ?: @fopen($file, 'rb');
+
+        if (! is_resource($handle)) {
+            return null;
+        }
+
+        if (! flock($handle, LOCK_EX | LOCK_NB)) {
+            fclose($handle);
+
+            return null;
+        }
+
+        $claim = $file.'.sending';
+
+        if (! @rename($file, $claim)) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+
+            return null;
+        }
+
+        return [$claim, $handle];
+    }
+
+    /**
+     * Requeue claims whose owning worker is no longer holding an exclusive file lock.
+     */
+    private function reclaimAbandonedClaims(): void
+    {
+        foreach ($this->claims() as $claim) {
+            $handle = @fopen($claim, 'r+b') ?: @fopen($claim, 'rb');
+
+            if (! is_resource($handle)) {
+                continue;
+            }
+
+            $locked = false;
+
+            try {
+                $locked = flock($handle, LOCK_EX | LOCK_NB);
+
+                if ($locked) {
+                    @rename($claim, mb_substr($claim, 0, -8));
+                }
+            } finally {
+                if ($locked) {
+                    flock($handle, LOCK_UN);
+                }
+
+                fclose($handle);
+            }
+        }
     }
 
     /**
@@ -157,6 +250,18 @@ final class Outbox
         sort($files);
 
         return $files;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function claims(): array
+    {
+        $claims = glob($this->path.'/*.json.sending') ?: [];
+
+        sort($claims);
+
+        return $claims;
     }
 
     /**

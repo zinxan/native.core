@@ -124,3 +124,58 @@ it('does not reauthorize a native report from an older consent interval', functi
     expect($result->id)->toBeNull()->and($result->retryable)->toBeFalse()->and($client->pending())->toBe(0);
     Http::assertNothingSent();
 });
+
+it('does not hold the consent lock during network sends and discards failed events if consent is withdrawn mid-flight', function (): void {
+    $dir = temporaryOutbox();
+    $consent = new FileConsent($dir.'/consent.json');
+    $config = ZXN\NativeWatch\Core\Config::fromArray(['key' => 'nw_test', 'url' => 'https://zxguard.test']);
+    $client = new ZXN\NativeWatch\Core\Client(
+        $config,
+        new ZXN\NativeWatch\Core\EventFactory($config, new class implements ZXN\NativeWatch\Core\Contracts\ContextProvider
+        {
+            public function platform(): string
+            {
+                return 'ios';
+            }
+
+            public function release(): ?string
+            {
+                return '1.0.0';
+            }
+
+            public function context(): array
+            {
+                return [];
+            }
+        }, 'zinxan/native-test'),
+        new ZXN\NativeWatch\Core\Transport\HttpTransport(Http::getFacadeRoot(), $config, new ZXN\NativeWatch\Core\Transport\RetryAfter($dir.'/.retry-after')),
+        new ZXN\NativeWatch\Core\Outbox($dir),
+        consent: $consent,
+    );
+
+    $client->setConsent(true);
+    $client->captureMessage('In-flight failure');
+
+    $lockWasFreeDuringHttp = false;
+    Http::fake(function () use ($dir, $consent, &$lockWasFreeDuringHttp): GuzzleHttp\Promise\PromiseInterface {
+        $handle = fopen($dir.'/.consent.lock', 'c');
+        expect($handle)->toBeResource();
+        $lockWasFreeDuringHttp = flock($handle, LOCK_EX | LOCK_NB);
+
+        if ($lockWasFreeDuringHttp) {
+            flock($handle, LOCK_UN);
+        }
+
+        fclose($handle);
+        $consent->setGranted(false);
+
+        return Http::response(status: 503);
+    });
+
+    $result = $client->flushReport();
+
+    expect($lockWasFreeDuringHttp)->toBeTrue()
+        ->and($result->rejected)->toBe(1)
+        ->and($result->failed)->toBe(0)
+        ->and($client->pending())->toBe(0);
+});

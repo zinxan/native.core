@@ -101,6 +101,8 @@ return [
     'browser' => [
         'enabled' => true,
         'path' => '_nativewatch/browser-errors',
+        'same_origin' => null,
+        'middleware' => ['throttle:60,1'],
     ],
 
     /*
@@ -156,12 +158,13 @@ return [
     |
     */
 
-    'timeout' => 3.0,
+    'timeout' => (float) env('NATIVEWATCH_TIMEOUT', 10.0),
 
     'outbox' => [
         'path' => null,
         'max_events' => 100,
         'flush_limit' => 10,
+        'flush_on_lifecycle' => (bool) env('NATIVEWATCH_FLUSH_ON_LIFECYCLE', true),
     ],
 
 ];

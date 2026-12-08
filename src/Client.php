@@ -17,15 +17,14 @@ final class Client
 {
     private const int DEDUPE_SECONDS = 60;
 
-    /**
-     * @var array<string, float>
-     */
+    /** @var array<string, float> */
     private array $recentlyCaptured = [];
 
-    /**
-     * @var (Closure(array<string, mixed>): (array<string, mixed>|null))|null
-     */
+    /** @var (Closure(array<string, mixed>): (array<string, mixed>|null))|null */
     private ?Closure $beforeSend = null;
+
+    /** @var (Closure(array<string, mixed>): (array<string, mixed>|null))|null */
+    private ?Closure $defaultBeforeSend = null;
 
     private readonly Scrubber $scrubber;
 
@@ -49,9 +48,7 @@ final class Client
         $this->scope->onlyWhen(fn (): bool => $this->isEnabled());
     }
 
-    /**
-     * Report a throwable. Returns the event id, or null when nothing was reported.
-     */
+    /** Report a throwable. Returns the event id, or null when nothing was reported. */
     public function captureException(Throwable $exception, ?Level $level = null): ?string
     {
         return $this->safely(function () use ($exception, $level): ?string {
@@ -63,9 +60,7 @@ final class Client
         });
     }
 
-    /**
-     * Report a message. Returns the event id, or null when nothing was reported.
-     */
+    /** Report a message. Returns the event id, or null when nothing was reported. */
     public function captureMessage(string $message, Level $level = Level::Info): ?string
     {
         return $this->safely(fn (): ?string => $this->capture(fn (): array => $this->events->fromMessage($message, $level, $this->scope))->id);
@@ -73,7 +68,6 @@ final class Client
 
     /**
      * Report an event that was built elsewhere, such as a native crash report.
-     * The SDK adds the platform, release, device context and SDK name.
      *
      * @param  array<string, mixed>  $event
      */
@@ -105,14 +99,26 @@ final class Client
         }
     }
 
-    /**
-     * Change or drop events before they leave the device. Return null from the callback to drop the event.
-     *
-     * @param  (Closure(array<string, mixed>): (array<string, mixed>|null))|null  $callback
-     */
+    /** @param (Closure(array<string, mixed>): (array<string, mixed>|null))|null $callback */
     public function beforeSend(?Closure $callback): void
     {
         $this->beforeSend = $callback;
+    }
+
+    /** Remember the boot-time beforeSend callback so request resets restore it. */
+    public function snapshotBeforeSend(): void
+    {
+        $this->defaultBeforeSend = $this->beforeSend;
+    }
+
+    /** Reset request-local scope, activities, dedupe cache, transport receipts and beforeSend hook. */
+    public function resetRequestState(): void
+    {
+        $this->scope->clear();
+        $this->activities->pull();
+        $this->recentlyCaptured = [];
+        $this->transport->clear();
+        $this->beforeSend = $this->defaultBeforeSend;
     }
 
     /**
@@ -129,7 +135,11 @@ final class Client
         }
 
         $this->safely(function () use ($entries, $generation): void {
-            $batch = $this->prepare(['type' => 'activities', 'entries' => $entries], $generation);
+            $batch = $this->prepare([
+                'type' => 'activities',
+                'batch_id' => EventFactory::uuid(),
+                'entries' => $entries,
+            ], $generation);
 
             if ($batch === null) {
                 return;
@@ -149,7 +159,7 @@ final class Client
 
     public function flushReport(int $limit = 10): FlushResult
     {
-        if (! $this->outbox instanceof Outbox || ! $this->isEnabled()) {
+        if (! $this->outbox instanceof Outbox || ! $this->isEnabled() || $this->isBackedOff()) {
             return new FlushResult(remaining: $this->pending());
         }
 
@@ -159,22 +169,21 @@ final class Client
         )) ?? new FlushResult(remaining: $this->pending());
     }
 
+    public function isBackedOff(): bool
+    {
+        return $this->transport->isBackedOff();
+    }
+
     public function deliveryResult(string $id): ?SendResult
     {
         return $this->safely(fn (): ?SendResult => $this->isEnabled() ? $this->transport->resultFor($id) : null);
     }
 
-    /**
-     * Get the number of events that wait in the outbox.
-     */
     public function pending(): int
     {
         return $this->outbox?->count() ?? 0;
     }
 
-    /**
-     * Determine if the client reports events.
-     */
     public function isEnabled(): bool
     {
         return $this->config->isEnabled() && $this->consent->allowsReporting();

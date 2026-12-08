@@ -25,7 +25,7 @@ final readonly class Config
         public int $maxBreadcrumbs = 30,
         public array $scrub = self::DEFAULT_SCRUB,
         public bool $sendDefaultPii = false,
-        public float $timeout = 3.0,
+        public float $timeout = 10.0,
         public int $sourceCodeLines = 5,
     ) {}
 
@@ -50,7 +50,7 @@ final readonly class Config
             maxBreadcrumbs: is_int($config['max_breadcrumbs'] ?? null) ? $config['max_breadcrumbs'] : 30,
             scrub: $scrub,
             sendDefaultPii: (bool) ($config['send_default_pii'] ?? false),
-            timeout: is_numeric($config['timeout'] ?? null) ? (float) $config['timeout'] : 3.0,
+            timeout: is_numeric($config['timeout'] ?? null) ? (float) $config['timeout'] : 10.0,
             sourceCodeLines: is_int($config['source_code_lines'] ?? null) ? $config['source_code_lines'] : 5,
         );
     }

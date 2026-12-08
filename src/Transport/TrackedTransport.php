@@ -26,6 +26,11 @@ final class TrackedTransport implements Transport
         return $result;
     }
 
+    public function isBackedOff(): bool
+    {
+        return $this->transport instanceof HttpTransport && $this->transport->isBackedOff();
+    }
+
     public function resultFor(string $id): ?SendResult
     {
         return $this->results[$id] ?? null;
