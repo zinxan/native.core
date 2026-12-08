@@ -18,6 +18,11 @@ final readonly class HttpTransport implements Transport
         private RetryAfter $retryAfter = new RetryAfter,
     ) {}
 
+    public function isBackedOff(): bool
+    {
+        return $this->retryAfter->isActive();
+    }
+
     /**
      * Send one event to the ingest API.
      *
@@ -34,24 +39,36 @@ final readonly class HttpTransport implements Transport
                 ->withHeaders(['X-NativeWatch-Key' => $this->config->key])
                 ->acceptJson()
                 ->timeout($this->config->timeout)
-                ->connectTimeout($this->config->timeout)
+                ->connectTimeout(min($this->config->timeout, 5.0))
                 ->post($this->config->endpoint($event['type'] ?? 'occurrences'), $event);
         } catch (Throwable) {
+            $this->retryAfter->recordFailure();
+
             return SendResult::Failed;
         }
 
         if ($response->status() === 429 && $response->json('code') !== self::QUOTA_EXCEEDED) {
             if ($response->header('Retry-After') !== '') {
                 $this->retryAfter->remember($response->header('Retry-After'));
+            } else {
+                $this->retryAfter->recordFailure();
             }
 
             return SendResult::Failed;
         }
 
-        return match (true) {
-            $response->successful() => SendResult::Sent,
-            $response->clientError() => SendResult::Rejected,
-            default => SendResult::Failed,
-        };
+        if ($response->successful()) {
+            $this->retryAfter->reset();
+
+            return SendResult::Sent;
+        }
+
+        if ($response->clientError()) {
+            return SendResult::Rejected;
+        }
+
+        $this->retryAfter->recordFailure();
+
+        return SendResult::Failed;
     }
 }

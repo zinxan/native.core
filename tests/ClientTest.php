@@ -191,3 +191,11 @@ it('truncates long exception messages without splitting UTF-8 characters', funct
     Http::assertSent(fn (Request $request): bool => mb_strlen($request['exception']['value']) === 8_192
         && mb_check_encoding($request['exception']['value'], 'UTF-8'));
 })->with([false, true]);
+
+it('defaults timeout to 10 seconds and reads timeout overrides from config', function (): void {
+    $defaults = ZXN\NativeWatch\Core\Config::fromArray(['key' => 'nw_test', 'url' => 'https://zxguard.test']);
+    $custom = ZXN\NativeWatch\Core\Config::fromArray(['key' => 'nw_test', 'url' => 'https://zxguard.test', 'timeout' => 15.0]);
+
+    expect($defaults->timeout)->toBe(10.0)
+        ->and($custom->timeout)->toBe(15.0);
+});

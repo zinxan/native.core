@@ -159,7 +159,7 @@ final class Client
 
     public function flushReport(int $limit = 10): FlushResult
     {
-        if (! $this->outbox instanceof Outbox || ! $this->isEnabled()) {
+        if (! $this->outbox instanceof Outbox || ! $this->isEnabled() || $this->isBackedOff()) {
             return new FlushResult(remaining: $this->pending());
         }
 
@@ -169,22 +169,21 @@ final class Client
         )) ?? new FlushResult(remaining: $this->pending());
     }
 
+    public function isBackedOff(): bool
+    {
+        return $this->transport->isBackedOff();
+    }
+
     public function deliveryResult(string $id): ?SendResult
     {
         return $this->safely(fn (): ?SendResult => $this->isEnabled() ? $this->transport->resultFor($id) : null);
     }
 
-    /**
-     * Get the number of events that wait in the outbox.
-     */
     public function pending(): int
     {
         return $this->outbox?->count() ?? 0;
     }
 
-    /**
-     * Determine if the client reports events.
-     */
     public function isEnabled(): bool
     {
         return $this->config->isEnabled() && $this->consent->allowsReporting();

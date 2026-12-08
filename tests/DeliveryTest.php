@@ -22,7 +22,15 @@ it('tracks a particular event from a retryable failure to server acceptance', fu
 
     $failed = $client->flushReport();
     expect($failed->failed)->toBe(1)->and($failed->remaining)->toBe(1)->and($failed->accepted)->toBe(0)
-        ->and($client->deliveryResult($id))->toBe(SendResult::Failed);
+        ->and($client->deliveryResult($id))->toBe(SendResult::Failed)
+        ->and($client->isBackedOff())->toBeTrue();
+
+    // Immediate flush during backoff does not hit the network again.
+    $skipped = $client->flushReport();
+    expect($skipped->failed)->toBe(0)->and($skipped->remaining)->toBe(1);
+    Http::assertSentCount(1);
+
+    $this->travel(16)->seconds();
 
     $accepted = $client->flushReport();
     expect($accepted->accepted)->toBe(1)->and($accepted->removed)->toBe(1)->and($accepted->remaining)->toBe(0)

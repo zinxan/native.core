@@ -88,17 +88,31 @@ final class ConsentControl
     /** @param array<string, mixed> $event */
     public function send(array $event, Transport $transport, ?Outbox $outbox = null): SendResult
     {
-        $operation = function () use ($event, $transport): SendResult {
-            if (! $this->accepts($event)) {
+        $accepts = fn (): bool => $this->accepts($event);
+        $allowed = $this->consent !== null && $outbox !== null
+            ? ($outbox->synchronized($accepts) ?? false)
+            : $accepts();
+
+        if (! $allowed) {
+            return SendResult::Rejected;
+        }
+
+        $payload = $event;
+        unset($payload[self::KEY]);
+
+        $result = $transport->send($payload);
+
+        if ($result === SendResult::Failed && $this->consent !== null) {
+            $stillAllowed = $outbox !== null
+                ? ($outbox->synchronized($accepts) ?? false)
+                : $accepts();
+
+            if (! $stillAllowed) {
                 return SendResult::Rejected;
             }
+        }
 
-            unset($event[self::KEY]);
-
-            return $transport->send($event);
-        };
-
-        return $this->consent !== null && $outbox !== null ? ($outbox->synchronized($operation) ?? SendResult::Failed) : $operation();
+        return $result;
     }
 
     private function update(bool $granted, ?Outbox $outbox, Scope $scope, ActivityRecorder $activities): bool
